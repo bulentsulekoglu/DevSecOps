@@ -154,7 +154,7 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="IT Asset Portal", lifespan=lifespan)
+app = FastAPI(title="AssetVault", lifespan=lifespan)
 bearer = HTTPBearer(auto_error=False)
 
 
