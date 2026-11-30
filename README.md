@@ -61,7 +61,7 @@ Testler başarısız olursa build ve push çalışmaz.
 - **Geri yükleme:** VM üzerinde `bash myapp/scripts/db-restore.sh <yedek.sql.gz>`. Önce güvenlik yedeği alır, uygulamayı durdurup geri yükler ve sağlıklı olmasını bekler. Onay için `evet` yazılması gerekir.
 - **Sınırlar:** Yedekler şifrelenmemiştir (dosya izinleri `600`). Geri yükleme yalnızca veritabanı verisini geri alır, uygulama imajını ya da yapılandırma dosyalarını değil.
 
-## IT Asset Portal API
+## AssetVault API
 
 | Uç nokta | Giriş | Açıklama |
 |---|---|---|
