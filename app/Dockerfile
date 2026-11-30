@@ -10,9 +10,9 @@ FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 
-# Taban imajdaki zlib1g ve libstdc++ açıkları için güvenlik yaması
+# Taban imajdaki zlib1g, libstdc++ ve libzstd açıkları için güvenlik yaması
 RUN apt-get update \
-    && apt-get install -y --only-upgrade zlib1g libstdc++6 \
+    && apt-get install -y --only-upgrade zlib1g libstdc++6 libzstd1 \
     && rm -rf /var/lib/apt/lists/*
 
 # Root olmayan kullanıcı
