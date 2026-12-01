@@ -15,7 +15,7 @@ let toastTimer = null;
 let me = null;
 let resetTarget = null;
 const selected = new Set();
-const view = { mode: "list", sortKey: "id", sortDir: 1, warrantySoon: false };
+const view = { mode: "list", sortKey: "id", sortDir: 1, warranty: "" };
 
 // --- Tarayıcı depolaması (engellenmiş olabilir, her yerde try/catch) ---
 
@@ -38,6 +38,7 @@ function savePrefs() {
       sortDir: view.sortDir,
       status: $("filter-status").value,
       type: $("filter-type").value || pendingType,
+      warranty: view.warranty,
       theme: document.documentElement.dataset.theme || "",
     }));
   } catch (e) { /* tercihler kaydedilemedi, sorun değil */ }
@@ -51,6 +52,7 @@ function restorePrefs() {
   if (prefs.sortDir === 1 || prefs.sortDir === -1) view.sortDir = prefs.sortDir;
   if (prefs.status in STATUS) $("filter-status").value = prefs.status;
   if (typeof prefs.type === "string") pendingType = prefs.type;
+  if (prefs.warranty === "soon" || prefs.warranty === "expired") view.warranty = prefs.warranty;
   if (prefs.theme === "dark" || prefs.theme === "light") document.documentElement.dataset.theme = prefs.theme;
 }
 
@@ -99,12 +101,12 @@ function signOut() {
 
 // --- Süzme, sıralama, gruplama, CSV (saf fonksiyonlar) ---
 
-function filterDevices(devices, query, status, type, warrantySoon, today) {
+function filterDevices(devices, query, status, type, warranty, today) {
   const q = (query || "").trim().toLowerCase();
   return devices.filter((d) => {
     if (status && d.status !== status) return false;
     if (type && d.device_type !== type) return false;
-    if (warrantySoon && warrantyState(d, today) !== "soon") return false;
+    if (warranty && warrantyState(d, today) !== warranty) return false;
     if (!q) return true;
     return FIELDS.some((f) => (d[f] || "").toLowerCase().includes(q));
   });
@@ -308,13 +310,26 @@ function renderStats(devices) {
     "s-active": counts.active,
     "s-in_repair": counts.in_repair,
     "s-retired": counts.retired,
+    "s-expired": devices.filter((d) => warrantyState(d, today) === "expired").length,
     "s-warranty": devices.filter((d) => warrantyState(d, today) === "soon").length,
   };
   for (const [id, value] of Object.entries(values)) {
     const el = $(id);
     el.textContent = String(value);
-    // Sifir sayan kart soluk gorunur: renk, dikkat ceken gercek veriye ait.
+    // Sifir sayan satir soluk gorunur: renk, dikkat ceken gercek veriye ait.
     el.closest(".stat").classList.toggle("zero", value === 0);
+  }
+  updateNav();
+}
+
+// Sidebar'daki aktif filtre satirini secim durumuna gore isaretler.
+function updateNav() {
+  const status = $("filter-status").value;
+  for (const card of document.querySelectorAll(".stat")) {
+    const on = card.dataset.warranty
+      ? view.warranty === card.dataset.warranty
+      : !view.warranty && status === card.dataset.filter;
+    card.classList.toggle("on", on);
   }
 }
 
@@ -362,7 +377,7 @@ function render() {
   refreshTypeFilter(allDevices);
   const filtered = filterDevices(
     allDevices, $("search").value, $("filter-status").value, $("filter-type").value,
-    view.warrantySoon, todayIso(),
+    view.warranty, todayIso(),
   );
   visibleDevices = sortDevices(filtered, view.sortKey, view.sortDir);
   const filtering = filtered.length !== allDevices.length;
@@ -656,9 +671,9 @@ for (const b of document.querySelectorAll(".th-btn")) {
 for (const card of document.querySelectorAll(".stat")) {
   card.addEventListener("click", () => {
     if (card.dataset.warranty) {
-      view.warrantySoon = !view.warrantySoon;
+      view.warranty = view.warranty === card.dataset.warranty ? "" : card.dataset.warranty;
     } else {
-      view.warrantySoon = false;
+      view.warranty = "";
       $("filter-status").value = card.dataset.filter;
     }
     render();
