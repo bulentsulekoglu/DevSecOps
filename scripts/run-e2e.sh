@@ -52,6 +52,7 @@ done
 [ "$ready" = 1 ] || { echo "Uygulama saglik kontrolunden gecmedi" >&2; docker logs "$APP" 2>&1 | tail -20; exit 1; }
 
 docker run --rm --network "$NET" \
+  -u "$(id -u):$(id -g)" -e HOME=/tmp \
   -e E2E_BASE="http://$APP:8000" -e E2E_USER=admin -e E2E_PASS="$E2E_PASS" \
   -v "$PWD:/e2e" -w /e2e "$PW_IMAGE" \
-  sh -c "npm ci --silent --no-audit --no-fund >/dev/null && npx playwright test"
+  sh -c "npm ci --no-audit --no-fund --cache /tmp/.npm >/dev/null && npx playwright test"
