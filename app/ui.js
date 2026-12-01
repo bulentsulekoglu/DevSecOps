@@ -2,7 +2,6 @@
 
 const $ = (id) => document.getElementById(id);
 const STATUS = { active: "Kullanımda", in_repair: "Tamirde", retired: "Emekli" };
-const FIELDS = ["name", "asset_tag", "device_type", "owner", "location", "serial_number", "notes"];
 const SORT_KEYS = ["id", "name", "asset_tag", "device_type", "owner", "location", "status",
   "serial_number", "warranty_until"];
 const PREF_KEY = "ui-prefs";
@@ -216,14 +215,6 @@ function groupByOwner(devices) {
   const result = named.map((o) => ({ owner: o, devices: groups.get(o) }));
   if (groups.has("")) result.push({ owner: "", devices: groups.get("") });
   return result;
-}
-
-function countByStatus(devices) {
-  const counts = { total: devices.length, active: 0, in_repair: 0, retired: 0 };
-  for (const d of devices) {
-    if (d.status in counts) counts[d.status] += 1;
-  }
-  return counts;
 }
 
 // Garanti durumu: "expired" (bitmiş), "soon" (30 gün içinde bitecek), "ok", boş (tarih yok ya da emekli)

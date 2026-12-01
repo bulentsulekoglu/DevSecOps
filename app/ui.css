@@ -6,7 +6,7 @@
 
 :root {
   --bg: #f6f5f2;
-  --card: #ffffff;
+  --card: #fff;
   --panel: #eeece7;
   --text: #231f1a;
   --muted: #6a635b;
@@ -41,7 +41,7 @@
 
 :root[data-theme="light"] {
   --bg: #f6f5f2;
-  --card: #ffffff;
+  --card: #fff;
   --panel: #eeece7;
   --text: #231f1a;
   --muted: #6a635b;
@@ -511,6 +511,7 @@ tbody tr:hover td { background: var(--accent-soft); }
 
 .sk-sm { width: 14px; }
 .sk-xs { width: 64px; }
+
 @keyframes shimmer { to { background-position: -200% 0; } }
 
 /* Sayfalama */

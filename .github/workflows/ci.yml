@@ -57,6 +57,23 @@ jobs:
           docker build -q -t depo-ci-check ./depo >/dev/null
           docker rmi depo-ci-check >/dev/null
 
+  frontend-lint:
+    runs-on: [self-hosted, linux]
+    steps:
+      - name: Kodu indir
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: JS sözdizimi (node --check)
+        run: |
+          docker run --rm -v "$PWD/app:/w:ro" node:22-alpine node --check /w/ui.js
+
+      - name: ESLint ve Stylelint
+        run: |
+          docker run --rm -e HOME=/tmp -v "$PWD:/src" -w /src node:22-alpine \
+            sh -c "npm ci --silent --no-audit --no-fund && npx eslint app/ui.js && npx stylelint app/ui.css"
+
   secret-scan:
     runs-on: [self-hosted, linux]
     steps:
@@ -120,7 +137,7 @@ jobs:
               --ignore-unfixed --no-progress --exit-code 0 /src
 
   build-push:
-    needs: [lint-test, secret-scan, sast, dependency-scan]
+    needs: [lint-test, frontend-lint, secret-scan, sast, dependency-scan]
     outputs:
       image: ${{ steps.digest.outputs.image }}
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -279,7 +296,7 @@ jobs:
           bash scripts/verify-image.sh "$IMAGE"
 
   build-push-depo:
-    needs: [lint-test, secret-scan, sast, dependency-scan]
+    needs: [lint-test, frontend-lint, secret-scan, sast, dependency-scan]
     outputs:
       image: ${{ steps.digest.outputs.image }}
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'

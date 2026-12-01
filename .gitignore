@@ -8,3 +8,6 @@ monitoring/targets/
 monitoring/secrets/
 monitoring/alertmanager/generated/
 monitoring/alertmanager/data/
+
+# lint araclari (CI)
+node_modules/
