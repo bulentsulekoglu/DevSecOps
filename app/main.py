@@ -1,5 +1,7 @@
+import csv
 import hashlib
 import hmac
+import io
 import os
 import secrets
 import time
@@ -597,6 +599,81 @@ def create_device(device: DeviceIn, user: dict = Depends(editor_or_admin)):
     except psycopg.errors.UniqueViolation as exc:
         raise HTTPException(status_code=409, detail=unique_message(exc)) from None
     return device_dict(row)
+
+
+class ImportIn(BaseModel):
+    csv_text: str = Field(min_length=1, max_length=2_000_000)
+
+
+IMPORT_FIELDS = (
+    "name", "asset_tag", "device_type", "owner", "location",
+    "status", "serial_number", "notes", "purchase_date", "warranty_until",
+)
+
+INSERT_DEVICE_SQL = (
+    "INSERT INTO devices (name, asset_tag, device_type, owner, location, "
+    "status, serial_number, notes, purchase_date, warranty_until) "
+    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id, name, asset_tag"
+)
+
+
+def _import_error_message(exc: Exception) -> str:
+    if isinstance(exc, psycopg.errors.UniqueViolation):
+        return "etiket veya seri numarası mevcut bir cihazla çakışıyor"
+    return "geçersiz veya eksik alan"
+
+
+@app.post("/devices/import")
+def import_devices(payload: ImportIn, user: dict = Depends(editor_or_admin)):
+    """Toplu cihaz girişi: satır satır doğrular, bozuk satırları raporlar, iyileri ekler."""
+    text = payload.csv_text.lstrip("﻿")
+    lines = text.splitlines()
+    if not lines:
+        raise HTTPException(status_code=400, detail="CSV boş")
+    delim = ";" if ";" in lines[0] else ","
+    reader = csv.DictReader(io.StringIO(text, newline=""), delimiter=delim)
+    head = {(f or "").strip().lower() for f in (reader.fieldnames or [])}
+    if not {"name", "asset_tag", "device_type"} <= head:
+        raise HTTPException(
+            status_code=400,
+            detail="CSV başlık satırı geçersiz: name, asset_tag, device_type kolonları zorunlu",
+        )
+    created = 0
+    errors = []
+    with get_conn() as conn:
+        for line_no, raw in enumerate(reader, start=2):
+            row = {
+                (k or "").strip().lower(): (v or "").strip()
+                for k, v in raw.items()
+                if k
+            }
+            conn.execute("SAVEPOINT row_sp")
+            try:
+                # Bos alanlar hic gonderilmez: status gibi alanlar pydantic
+                # defaultlarini kullansin (acikca None gondermek literali kirar).
+                data = {k: row.get(k) or "" for k in IMPORT_FIELDS}
+                device = DeviceIn(**{k: v for k, v in data.items() if v})
+                db_row = conn.execute(
+                    INSERT_DEVICE_SQL,
+                    (
+                        device.name,
+                        device.asset_tag,
+                        device.device_type,
+                        device.owner,
+                        device.location,
+                        device.status,
+                        device.serial_number,
+                        device.notes,
+                        device.purchase_date,
+                        device.warranty_until,
+                    ),
+                ).fetchone()
+                record_history(conn, db_row[0], db_row[1], db_row[2], "create", None, user["username"])
+                created += 1
+            except Exception as exc:
+                conn.execute("ROLLBACK TO SAVEPOINT row_sp")
+                errors.append({"line": line_no, "error": _import_error_message(exc)})
+    return {"created": created, "failed": len(errors), "errors": errors[:20]}
 
 
 @app.get("/devices/{device_id}")

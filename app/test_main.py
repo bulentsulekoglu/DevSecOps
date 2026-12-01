@@ -628,3 +628,50 @@ def test_devices_types_list(client, auth):
     r = client.get("/devices/types", headers=auth)
     assert r.status_code == 200
     assert r.json() == ["laptop", "tablet"]
+
+
+def test_import_temiz_csv(client, auth):
+    csv_text = (
+        "name;asset_tag;device_type;owner;location;status\n"
+        "Import A;IM-1;laptop;ayse;Ofis;active\n"
+        "Import B;IM-2;telefon;;DEPO;\n"
+        "Import C;IM-3;tablet;;DEPO;in_repair\n"
+    )
+    r = client.post("/devices/import", json={"csv_text": csv_text}, headers=auth)
+    assert r.status_code == 200
+    j = r.json()
+    assert j["created"] == 3, j
+    assert j["failed"] == 0, j
+    tags = {d["asset_tag"] for d in client.get("/devices?q=Import", headers=auth).json()}
+    assert tags == {"IM-1", "IM-2", "IM-3"}
+
+
+def test_import_bozuk_satirlar_raporlanir(client, auth):
+    assert client.post("/devices", json={"name": "Varsayilan", "asset_tag": "DUP-1", "device_type": "laptop"}, headers=auth).status_code == 201
+    csv_text = (
+        "name,asset_tag,device_type,purchase_date,status\n"
+        "Iyi,IM-OK,laptop,,active\n"
+        ",bos-etiket,laptop,,active\n"
+        "CopTarih,IM-BAD,laptop,2026-99-99,active\n"
+        "CopDurum,IM-BAD2,laptop,,uzayda\n"
+        "Cakisan,DUP-1,laptop,,active\n"
+    )
+    r = client.post("/devices/import", json={"csv_text": csv_text}, headers=auth)
+    assert r.status_code == 200
+    j = r.json()
+    assert j["created"] == 1
+    assert j["failed"] == 4
+    satirlar = {e["line"] for e in j["errors"]}
+    assert satirlar == {3, 4, 5, 6}
+
+
+def test_import_baslik_gecersiz_400(client, auth):
+    r = client.post("/devices/import", json={"csv_text": "ad;etiket\nx;y\n"}, headers=auth)
+    assert r.status_code == 400
+
+
+def test_import_viewer_yetkisiz(client, auth):
+    make_user(client, auth, "izleyici2", "viewer")
+    v = login_as(client, "izleyici2")
+    r = client.post("/devices/import", json={"csv_text": "name\nx\n"}, headers=v)
+    assert r.status_code == 403

@@ -22,6 +22,9 @@ let pendingType = "";
 let toastTimer = null;
 let me = null;
 let resetTarget = null;
+let drawerDevice = null;
+const COL_KEYS = ["serial", "owner", "location", "warranty", "status"];
+const tablePrefs = { hiddenCols: new Set(), compact: false };
 const PAGE_SIZE = 25;
 const CSV_PAGE_CAP = 25;    // CSV disa aktariminda en fazla cekilecek sayfa
 const selected = new Set();
@@ -49,6 +52,8 @@ function savePrefs() {
       status: $("filter-status").value,
       type: $("filter-type").value || pendingType,
       warranty: view.warranty,
+      cols: [...tablePrefs.hiddenCols],
+      compact: tablePrefs.compact,
       theme: document.documentElement.dataset.theme || "",
     }));
   } catch (e) { /* tercihler kaydedilemedi, sorun değil */ }
@@ -63,6 +68,8 @@ function restorePrefs() {
   if (prefs.status in STATUS) $("filter-status").value = prefs.status;
   if (typeof prefs.type === "string") pendingType = prefs.type;
   if (prefs.warranty === "soon" || prefs.warranty === "expired") view.warranty = prefs.warranty;
+  if (Array.isArray(prefs.cols)) tablePrefs.hiddenCols = new Set(prefs.cols.filter((c) => COL_KEYS.includes(c)));
+  tablePrefs.compact = prefs.compact === true;
   if (prefs.theme === "dark" || prefs.theme === "light") document.documentElement.dataset.theme = prefs.theme;
 }
 
@@ -311,11 +318,18 @@ function selectCell(device) {
   return td;
 }
 
-function warrantyCell(device) {
+function colCell(value, cls) {
+  const td = cell(value);
+  td.className = cls;
+  return td;
+}
+
+function warrantyCell(device, cls) {
   const td = cell(device.warranty_until);
   const state = warrantyState(device, todayIso());
   if (state === "soon") td.className = "cell-soon";
   if (state === "expired") td.className = "cell-expired";
+  if (cls) td.classList.add(cls);
   return td;
 }
 
@@ -324,12 +338,14 @@ function renderRows(devices) {
   rows.replaceChildren();
   for (const d of devices) {
     const tr = document.createElement("tr");
+    tr.dataset.id = String(d.id);
     tr.append(selectCell(d));
     tr.append(
-      cell(d.name), cell(d.asset_tag), cell(d.serial_number), cell(d.device_type),
-      cell(d.owner), cell(d.location), warrantyCell(d),
+      cell(d.name), cell(d.asset_tag), colCell(d.serial_number, "col-serial"), cell(d.device_type),
+      colCell(d.owner, "col-owner"), colCell(d.location, "col-location"), warrantyCell(d, "col-warranty"),
     );
     const statusCell = document.createElement("td");
+    statusCell.className = "col-status";
     statusCell.append(statusBadge(d.status));
     const actions = document.createElement("td");
     actions.className = "actions";
@@ -343,18 +359,32 @@ function renderRows(devices) {
   }
 }
 
+function ownerAvatar(name) {
+  const av = document.createElement("span");
+  av.className = "avatar";
+  av.textContent = name ? name.trim().charAt(0).toLocaleUpperCase("tr-TR") : "?";
+  return av;
+}
+
 function renderOwners(devices) {
   const container = $("owner-view");
   container.replaceChildren();
-  for (const group of groupByOwner(devices)) {
+  const groups = groupByOwner(devices);
+  // Atanmamis cihazlar en ustte: once oradan topla.
+  groups.sort((a, b) => (a.owner ? 1 : 0) - (b.owner ? 1 : 0));
+  for (const group of groups) {
     const card = document.createElement("div");
     card.className = "owner-card" + (group.owner ? "" : " unassigned");
     const title = document.createElement("h3");
+    const label = document.createElement("span");
+    label.className = "owner-label";
+    label.textContent = group.owner || "Atanmamış cihazlar";
     const name = document.createElement("span");
-    name.textContent = group.owner || "Atanmamış cihazlar";
+    name.className = "owner-name";
+    name.append(ownerAvatar(group.owner), label);
     const total = document.createElement("span");
-    total.className = "meta";
-    total.textContent = group.devices.length + " cihaz";
+    total.className = "owner-count";
+    total.textContent = String(group.devices.length);
     title.append(name, total);
     const list = document.createElement("ul");
     for (const d of group.devices) {
@@ -579,6 +609,98 @@ function renderSkeleton() {
   }
 }
 
+// --- Satir detay cekmecesi ---
+
+function drawerField(label, valueNode) {
+  const row = document.createElement("div");
+  row.className = "dfield";
+  const lab = document.createElement("span");
+  lab.textContent = label;
+  row.append(lab, valueNode);
+  return row;
+}
+
+async function openDrawer(device) {
+  drawerDevice = device;
+  $("drawer").hidden = false;
+  document.body.classList.add("drawer-open");
+  $("drawer-title").textContent = device.name;
+  const body = $("drawer-body");
+  body.replaceChildren();
+
+  const status = statusBadge(device.status);
+  body.append(
+    drawerField("Durum", status),
+    drawerField("Demirbaş etiketi", device.asset_tag || "—"),
+    drawerField("Tür", device.device_type || "—"),
+    drawerField("Sahibi", device.owner || "—"),
+    drawerField("Konum", device.location || "—"),
+    drawerField("Seri no", device.serial_number || "—"),
+    drawerField("Satın alma", device.purchase_date || "—"),
+  );
+  const war = document.createElement("span");
+  war.textContent = device.warranty_until || "—";
+  const state = warrantyState(device, todayIso());
+  if (state === "expired") war.className = "cell-expired";
+  if (state === "soon") war.className = "cell-soon";
+  body.append(drawerField("Garanti bitişi", war));
+  if (device.notes) body.append(drawerField("Not", device.notes));
+
+  const histHead = document.createElement("h4");
+  histHead.textContent = "Son hareketler";
+  const hist = document.createElement("ul");
+  hist.className = "history-list";
+  hist.append(document.createElement("li"));
+  body.append(histHead, hist);
+
+  try {
+    const entries = await api("/devices/" + device.id + "/history?limit=5");
+    hist.replaceChildren();
+    if (entries.length === 0) {
+      const li = document.createElement("li");
+      li.textContent = "Kayıt yok.";
+      hist.append(li);
+    }
+    for (const e of entries) {
+      const li = document.createElement("li");
+      const head = document.createElement("div");
+      head.className = "change";
+      head.textContent = ACTIONS[e.action] || e.action;
+      const meta = document.createElement("div");
+      meta.className = "meta";
+      meta.textContent = e.username + " · " + new Date(e.created_at).toLocaleString("tr-TR");
+      li.append(head, meta);
+      hist.append(li);
+    }
+  } catch (e) { /* gecmis alinamadi: cekmecenin geri kalani calisir */ }
+}
+
+function closeDrawer() {
+  drawerDevice = null;
+  $("drawer").hidden = true;
+  document.body.classList.remove("drawer-open");
+}
+
+$("drawer-close").addEventListener("click", closeDrawer);
+$("drawer-edit").addEventListener("click", () => {
+  if (drawerDevice) openForm(drawerDevice);
+  closeDrawer();
+});
+$("drawer-history").addEventListener("click", () => {
+  if (drawerDevice) openDeviceHistory(drawerDevice);
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !$("drawer").hidden) closeDrawer();
+});
+$("rows").addEventListener("click", (e) => {
+  if (e.target.closest("button, input, a, select")) return;
+  const tr = e.target.closest("tr[data-id]");
+  if (!tr) return;
+  const device = rowsById.get(Number(tr.dataset.id));
+  if (device) openDrawer(device);
+});
+// Not: loadDevices() cekmeceyi de kapatir (bayat detay göstermemek icin).
+
 function render() {
   const rows = view.mode === "list" ? listRows : allDevices;
   visibleDevices = rows;
@@ -647,6 +769,7 @@ function confirmDialog(text) {
 // Tek yuklenici: mod listeyse sunucudan sayfa, owner modunda tum sayfalar toplanir.
 async function loadDevices() {
   $("list-error").textContent = "";
+  closeDrawer(); // liste yenilenirken bayat detay birakma
   const seq = ++loadSeq;
   refreshSummary();
   refreshTypes();
@@ -1186,8 +1309,166 @@ $("user-add-form").addEventListener("submit", async (event) => {
   }
 });
 
+// --- Gorunum ayarlari (sutunlar + yogunluk) ---
+
+function applyTablePrefs() {
+  const table = document.querySelector("#list-view table");
+  for (const key of COL_KEYS) table.classList.toggle("hide-" + key, tablePrefs.hiddenCols.has(key));
+  table.classList.toggle("compact", tablePrefs.compact);
+  for (const cb of document.querySelectorAll("#prefs-panel input[data-col]")) {
+    cb.checked = !tablePrefs.hiddenCols.has(cb.dataset.col);
+  }
+  for (const radio of document.querySelectorAll("#prefs-panel input[name=density]")) {
+    radio.checked = (radio.value === "compact") === tablePrefs.compact;
+  }
+}
+
+$("prefs-btn").addEventListener("click", (event) => {
+  event.stopPropagation();
+  const panel = $("prefs-panel");
+  panel.hidden = !panel.hidden;
+  $("prefs-btn").setAttribute("aria-expanded", String(!panel.hidden));
+});
+
+document.addEventListener("click", (event) => {
+  if (!event.target.closest(".viewmenu")) $("prefs-panel").hidden = true;
+});
+
+$("prefs-panel").addEventListener("change", (event) => {
+  const target = event.target;
+  if (target.dataset.col) {
+    if (target.checked) tablePrefs.hiddenCols.delete(target.dataset.col);
+    else tablePrefs.hiddenCols.add(target.dataset.col);
+  }
+  if (target.name === "density") tablePrefs.compact = target.value === "compact";
+  applyTablePrefs();
+  savePrefs();
+});
+
+// --- CSV ice aktarma ---
+
+let importText = "";
+
+function splitCsvLine(line, delim) {
+  const out = [];
+  let cur = "";
+  let quoted = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (quoted) {
+      if (ch === '"') {
+        if (line[i + 1] === '"') { cur += '"'; i += 1; }
+        else quoted = false;
+      } else cur += ch;
+    } else if (ch === '"') quoted = true;
+    else if (ch === delim) { out.push(cur); cur = ""; }
+    else cur += ch;
+  }
+  out.push(cur);
+  return out;
+}
+
+function parseCsvPreview(text) {
+  const clean = text.replace(/^﻿/, "");
+  const lines = clean.split(/\r\n|\n|\r/).filter((l) => l.trim() !== "");
+  if (lines.length < 2) return null;
+  const delim = lines[0].includes(";") ? ";" : ",";
+  const head = splitCsvLine(lines[0], delim).map((s) => s.trim().toLowerCase());
+  if (!["name", "asset_tag", "device_type"].every((k) => head.includes(k))) return null;
+  const rows = lines.slice(1).map((l) => {
+    const vals = splitCsvLine(l, delim);
+    const obj = {};
+    head.forEach((h, i) => { obj[h] = (vals[i] || "").trim(); });
+    return obj;
+  });
+  return { head, rows };
+}
+
+function renderImportPreview() {
+  const box = $("import-preview");
+  box.replaceChildren();
+  $("import-result").textContent = "";
+  const parsed = importText ? parseCsvPreview(importText) : null;
+  if (!importText) {
+    $("import-go").disabled = true;
+    return;
+  }
+  if (!parsed) {
+    const p = document.createElement("p");
+    p.className = "error";
+    p.textContent = "Geçersiz CSV: başlık satırında name, asset_tag, device_type bulunmalı ve en az bir veri satırı olmalı.";
+    box.append(p);
+    $("import-go").disabled = true;
+    return;
+  }
+  const info = document.createElement("p");
+  info.textContent = parsed.rows.length + " satır bulundu; ilkleri görünüyor:";
+  box.append(info);
+  const table = document.createElement("table");
+  table.className = "import-table";
+  const cols = ["name", "asset_tag", "device_type", "status"];
+  const thead = document.createElement("tr");
+  for (const c of cols) {
+    const th = document.createElement("th");
+    th.textContent = c;
+    thead.append(th);
+  }
+  table.append(thead);
+  for (const row of parsed.rows.slice(0, 5)) {
+    const tr = document.createElement("tr");
+    for (const c of cols) tr.append(cell(row[c] || "—"));
+    table.append(tr);
+  }
+  box.append(table);
+  $("import-go").disabled = parsed.rows.length === 0;
+}
+
+$("import-btn").addEventListener("click", () => {
+  $("import-file").value = "";
+  importText = "";
+  renderImportPreview();
+  $("import-dialog").showModal();
+});
+
+$("import-cancel").addEventListener("click", () => $("import-dialog").close());
+
+$("import-file").addEventListener("change", async () => {
+  const file = $("import-file").files[0];
+  importText = file ? await file.text() : "";
+  renderImportPreview();
+});
+
+$("template-btn").addEventListener("click", () => {
+  const example = "name,asset_tag,device_type,owner,location,status,serial_number,purchase_date,warranty_until,notes\n"
+    + "Örnek Laptop,ÖR-1,laptop,ayse,Ofis,active,SN001,2026-01-15,2029-01-15,\"kurulum notu; virgüllü\"\n";
+  const blob = new Blob(["\\ufeff" + example], { type: "text/csv;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "assetvault-sablon.csv";
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+});
+
+$("import-go").addEventListener("click", async () => {
+  if (!importText) return;
+  try {
+    const res = await api("/devices/import", { method: "POST", body: JSON.stringify({ csv_text: importText }) });
+    const line = res.created + " eklendi, " + res.failed + " başarısız";
+    const errList = (res.errors || []).map((e) => "satır " + e.line + ": " + e.error).join(" · ");
+    $("import-result").textContent = line + (errList ? " — " + errList : "");
+    showToast(line, res.failed > 0);
+    if (res.created > 0) await loadDevices();
+  } catch (e) {
+    $("import-result").textContent = e.message;
+  }
+});
+
 restorePrefs();
 parseUrl();
+applyTablePrefs();
 token = loadToken();
 show(Boolean(token));
 if (token) { loadMe(); loadDevices(); }
