@@ -302,12 +302,20 @@ function renderOwners(devices) {
 
 function renderStats(devices) {
   const counts = countByStatus(devices);
-  $("s-total").textContent = String(counts.total);
-  $("s-active").textContent = String(counts.active);
-  $("s-in_repair").textContent = String(counts.in_repair);
-  $("s-retired").textContent = String(counts.retired);
   const today = todayIso();
-  $("s-warranty").textContent = String(devices.filter((d) => warrantyState(d, today) === "soon").length);
+  const values = {
+    "s-total": counts.total,
+    "s-active": counts.active,
+    "s-in_repair": counts.in_repair,
+    "s-retired": counts.retired,
+    "s-warranty": devices.filter((d) => warrantyState(d, today) === "soon").length,
+  };
+  for (const [id, value] of Object.entries(values)) {
+    const el = $(id);
+    el.textContent = String(value);
+    // Sifir sayan kart soluk gorunur: renk, dikkat ceken gercek veriye ait.
+    el.closest(".stat").classList.toggle("zero", value === 0);
+  }
 }
 
 function refreshTypeFilter(devices) {
