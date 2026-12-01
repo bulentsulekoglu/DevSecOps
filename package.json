@@ -3,6 +3,7 @@
   "private": true,
   "description": "CI kalite kapilari icin gerekli araclar (uygulama derlemesine dahil degildir)",
   "devDependencies": {
+    "@playwright/test": "1.49.0",
     "eslint": "^9.17.0",
     "globals": "^15.14.0",
     "stylelint": "^16.12.0",

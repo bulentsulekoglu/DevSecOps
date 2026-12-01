@@ -74,6 +74,18 @@ jobs:
           docker run --rm -e HOME=/tmp -v "$PWD:/src" -w /src node:22-alpine \
             sh -c "npm ci --silent --no-audit --no-fund && npx eslint app/ui.js && npx stylelint app/ui.css"
 
+  e2e:
+    runs-on: [self-hosted, linux]
+    needs: [lint-test, frontend-lint]
+    steps:
+      - name: Kodu indir
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Playwright ile uçtan uca testler
+        run: bash scripts/run-e2e.sh
+
   secret-scan:
     runs-on: [self-hosted, linux]
     steps:

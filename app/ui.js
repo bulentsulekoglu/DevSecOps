@@ -1303,9 +1303,9 @@ $("user-add-form").addEventListener("submit", async (event) => {
 // --- Gorunum ayarlari (sutunlar + yogunluk) ---
 
 function applyTablePrefs() {
-  const table = document.querySelector("#list-view table");
-  for (const key of COL_KEYS) table.classList.toggle("hide-" + key, tablePrefs.hiddenCols.has(key));
-  table.classList.toggle("compact", tablePrefs.compact);
+  const wrap = $("list-view");
+  for (const key of COL_KEYS) wrap.classList.toggle("hide-" + key, tablePrefs.hiddenCols.has(key));
+  wrap.classList.toggle("compact", tablePrefs.compact);
   for (const cb of document.querySelectorAll("#prefs-panel input[data-col]")) {
     cb.checked = !tablePrefs.hiddenCols.has(cb.dataset.col);
   }

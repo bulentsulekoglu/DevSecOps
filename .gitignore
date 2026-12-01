@@ -11,3 +11,5 @@ monitoring/alertmanager/data/
 
 # lint araclari (CI)
 node_modules/
+test-results/
+playwright-report/
