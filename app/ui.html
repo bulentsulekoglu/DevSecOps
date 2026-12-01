@@ -77,8 +77,23 @@
       <div class="toolbar">
         <h2>Cihazlar <span id="count"></span></h2>
         <div class="buttons">
+          <div class="viewmenu">
+            <button id="prefs-btn" type="button" class="secondary" aria-haspopup="true" aria-expanded="false">Görünüm ⚙</button>
+            <div id="prefs-panel" class="prefs-panel" hidden>
+              <div class="pp-title">Sütunlar</div>
+              <label><input type="checkbox" data-col="serial" checked> Seri no</label>
+              <label><input type="checkbox" data-col="owner" checked> Sahibi</label>
+              <label><input type="checkbox" data-col="location" checked> Konum</label>
+              <label><input type="checkbox" data-col="warranty" checked> Garanti bitişi</label>
+              <label><input type="checkbox" data-col="status" checked> Durum</label>
+              <div class="pp-title">Yoğunluk</div>
+              <label><input type="radio" name="density" value="comfort" checked> Rahat</label>
+              <label><input type="radio" name="density" value="compact"> Kompakt</label>
+            </div>
+          </div>
           <button id="history-btn" type="button" class="secondary">Son hareketler</button>
           <button id="csv-btn" type="button" class="secondary">CSV indir</button>
+          <button id="import-btn" type="button" class="secondary">İçe aktar</button>
           <button id="print-btn" type="button" class="secondary">Yazdır</button>
           <button id="new-btn" type="button">Yeni cihaz</button>
         </div>
@@ -122,6 +137,8 @@
         </select>
       </div>
 
+      <div id="chips" class="chips" hidden aria-label="Uygulanan filtreler"></div>
+
       <div id="bulk-bar" class="bulk-bar" hidden>
         <strong><span id="bulk-count">0</span> cihaz seçili</strong>
         <input id="bulk-owner" maxlength="100" placeholder="Yeni sahibi" aria-label="Yeni sahibi">
@@ -138,7 +155,10 @@
       </div>
 
       <p id="list-error" class="error" role="alert"></p>
-      <p id="empty" hidden></p>
+      <div id="empty" class="empty-state" hidden>
+        <span id="empty-text"></span>
+        <button id="empty-reset" type="button" class="secondary" hidden>Filtreleri temizle</button>
+      </div>
 
       <div id="list-view" class="table-wrap">
         <table>
@@ -147,21 +167,55 @@
               <th class="sel"><input type="checkbox" id="select-all" aria-label="Hepsini seç"></th>
               <th><button type="button" class="th-btn" data-sort="name">Ad</button></th>
               <th><button type="button" class="th-btn" data-sort="asset_tag">Demirbaş etiketi</button></th>
-              <th><button type="button" class="th-btn" data-sort="serial_number">Seri no</button></th>
+              <th data-col="serial"><button type="button" class="th-btn" data-sort="serial_number">Seri no</button></th>
               <th><button type="button" class="th-btn" data-sort="device_type">Tür</button></th>
-              <th><button type="button" class="th-btn" data-sort="owner">Sahibi</button></th>
-              <th><button type="button" class="th-btn" data-sort="location">Konum</button></th>
-              <th><button type="button" class="th-btn" data-sort="warranty_until">Garanti bitişi</button></th>
-              <th><button type="button" class="th-btn" data-sort="status">Durum</button></th>
+              <th data-col="owner"><button type="button" class="th-btn" data-sort="owner">Sahibi</button></th>
+              <th data-col="location"><button type="button" class="th-btn" data-sort="location">Konum</button></th>
+              <th data-col="warranty"><button type="button" class="th-btn" data-sort="warranty_until">Garanti bitişi</button></th>
+              <th data-col="status"><button type="button" class="th-btn" data-sort="status">Durum</button></th>
               <th>İşlem</th>
             </tr>
           </thead>
           <tbody id="rows"></tbody>
         </table>
       </div>
+      <div id="pager" class="pager" hidden>
+        <button id="pg-first" type="button" class="secondary" aria-label="İlk sayfa">«</button>
+        <button id="pg-prev" type="button" class="secondary" aria-label="Önceki sayfa">‹</button>
+        <span id="pg-info"></span>
+        <button id="pg-next" type="button" class="secondary" aria-label="Sonraki sayfa">›</button>
+        <button id="pg-last" type="button" class="secondary" aria-label="Son sayfa">»</button>
+      </div>
       <div id="owner-view" class="owner-grid" hidden></div>
       </div><!-- /.content -->
+
+      <aside id="rail" aria-label="Özet ve hareketler">
+        <section>
+          <h4>Durum dağılımı</h4>
+          <div id="rail-bars"></div>
+        </section>
+        <section>
+          <h4>Garanti</h4>
+          <div id="rail-warranty"></div>
+        </section>
+        <section>
+          <h4>Son hareketler</h4>
+          <ul id="rail-history" class="rail-list"></ul>
+        </section>
+      </aside>
       </div><!-- /.layout -->
+
+      <div id="drawer" class="drawer" role="dialog" aria-modal="false" aria-labelledby="drawer-title" hidden>
+        <div class="drawer-head">
+          <h3 id="drawer-title">Cihaz</h3>
+          <button id="drawer-close" type="button" class="ghost" aria-label="Kapat">✕</button>
+        </div>
+        <div id="drawer-body"></div>
+        <div class="drawer-actions">
+          <button id="drawer-edit" type="button">Düzenle</button>
+          <button id="drawer-history" type="button" class="secondary">Tüm geçmiş</button>
+        </div>
+      </div>
     </section>
   </main>
 
@@ -208,6 +262,18 @@
         <button id="reset-cancel" type="button" class="secondary">Vazgeç</button>
       </div>
     </form>
+  </dialog>
+  <dialog id="import-dialog">
+    <h3>CSV içe aktar</h3>
+    <p>Başlık satırı zorunlu ve en az <code>name, asset_tag, device_type</code> kolonlarını içermeli. Ayraç olarak <code>;</code> veya <code>,</code> kullanılabilir.</p>
+    <input id="import-file" type="file" accept=".csv,text/csv">
+    <div id="import-preview" class="import-preview"></div>
+    <p id="import-result" role="status"></p>
+    <div class="buttons">
+      <button id="template-btn" type="button" class="secondary">Şablon indir</button>
+      <button id="import-go" type="button" disabled>İçe aktar</button>
+      <button id="import-cancel" type="button" class="secondary">Kapat</button>
+    </div>
   </dialog>
   <dialog id="users-dialog">
     <h3>Kullanıcılar</h3>

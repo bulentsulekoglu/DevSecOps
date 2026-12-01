@@ -23,7 +23,8 @@ COPY --from=build /install /usr/local
 RUN python -m pip uninstall -y pip
 
 WORKDIR /app
-COPY main.py ui.html ui.css ui.js VERSION ./
+COPY main.py ui.html ui.css ui.js VERSION alembic.ini ./
+COPY migrations ./migrations
 
 ARG APP_VERSION=dev
 ENV APP_VERSION=$APP_VERSION

@@ -1,13 +1,18 @@
+import csv
 import hashlib
 import hmac
+import io
 import os
 import secrets
 import time
 from contextlib import asynccontextmanager
 from datetime import date
+from pathlib import Path
 from typing import Literal
 
 import psycopg
+from alembic import command
+from alembic.config import Config as AlembicConfig
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
@@ -31,63 +36,8 @@ LATENCY = Histogram(
     ["method", "handler"],
 )
 
-SCHEMA = [
-    """CREATE TABLE IF NOT EXISTS users (
-        id SERIAL PRIMARY KEY,
-        username TEXT NOT NULL UNIQUE,
-        password_hash TEXT NOT NULL,
-        created_at TIMESTAMPTZ NOT NULL DEFAULT now())""",
-    """CREATE TABLE IF NOT EXISTS sessions (
-        token_hash TEXT PRIMARY KEY,
-        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-        expires_at TIMESTAMPTZ NOT NULL)""",
-    """CREATE TABLE IF NOT EXISTS devices (
-        id SERIAL PRIMARY KEY,
-        name TEXT NOT NULL,
-        asset_tag TEXT NOT NULL UNIQUE,
-        device_type TEXT NOT NULL,
-        owner TEXT,
-        location TEXT,
-        status TEXT NOT NULL DEFAULT 'active',
-        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-        updated_at TIMESTAMPTZ NOT NULL DEFAULT now())""",
-    "ALTER TABLE devices ADD COLUMN IF NOT EXISTS serial_number TEXT",
-    "ALTER TABLE devices ADD COLUMN IF NOT EXISTS notes TEXT",
-    "ALTER TABLE devices ADD COLUMN IF NOT EXISTS purchase_date DATE",
-    "ALTER TABLE devices ADD COLUMN IF NOT EXISTS warranty_until DATE",
-    "CREATE UNIQUE INDEX IF NOT EXISTS devices_serial_uidx "
-    "ON devices (serial_number) WHERE serial_number IS NOT NULL",
-    """CREATE TABLE IF NOT EXISTS device_history (
-        id SERIAL PRIMARY KEY,
-        device_id INTEGER NOT NULL,
-        device_name TEXT NOT NULL,
-        asset_tag TEXT NOT NULL,
-        action TEXT NOT NULL,
-        changes JSONB,
-        username TEXT NOT NULL,
-        created_at TIMESTAMPTZ NOT NULL DEFAULT now())""",
-    "CREATE INDEX IF NOT EXISTS device_history_device_idx "
-    "ON device_history (device_id, id DESC)",
-    "ALTER TABLE users ADD COLUMN IF NOT EXISTS role TEXT",
-    "UPDATE users SET role = 'admin' WHERE role IS NULL",
-    "ALTER TABLE users ALTER COLUMN role SET DEFAULT 'viewer'",
-    "ALTER TABLE users ALTER COLUMN role SET NOT NULL",
-    "ALTER TABLE users DROP CONSTRAINT IF EXISTS users_role_check",
-    "ALTER TABLE users ADD CONSTRAINT users_role_check "
-    "CHECK (role IN ('admin', 'editor', 'viewer'))",
-    "ALTER TABLE users ADD COLUMN IF NOT EXISTS active BOOLEAN NOT NULL DEFAULT TRUE",
-    "ALTER TABLE users ADD COLUMN IF NOT EXISTS "
-    "failed_attempts INTEGER NOT NULL DEFAULT 0",
-    "ALTER TABLE users ADD COLUMN IF NOT EXISTS locked_until TIMESTAMPTZ",
-    """CREATE TABLE IF NOT EXISTS user_events (
-        id SERIAL PRIMARY KEY,
-        action TEXT NOT NULL,
-        target_username TEXT NOT NULL,
-        detail TEXT,
-        username TEXT NOT NULL,
-        created_at TIMESTAMPTZ NOT NULL DEFAULT now())""",
-]
+# Schema artik tek kaynakta: migrations/versions/ altindaki alembic revizyonlari.
+# Uygulama acilisinda migrations/0001_baseline.py (ve sonrakiler) kosar.
 
 
 def get_conn():
@@ -145,11 +95,17 @@ def bootstrap_admin(conn):
     )
 
 
+def run_migrations() -> None:
+    root = Path(__file__).resolve().parent
+    cfg = AlembicConfig(str(root / "alembic.ini"))
+    cfg.set_main_option("script_location", str(root / "migrations"))
+    command.upgrade(cfg, "head")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    run_migrations()
     with get_conn() as conn:
-        for statement in SCHEMA:
-            conn.execute(statement)
         bootstrap_admin(conn)
     yield
 
@@ -439,7 +395,18 @@ _SORT_COLS = {
 }
 
 
-def _device_where(q, status, device_type, warranty_soon):
+_WARRANTY_SOON_SQL = (
+    "status <> 'retired' AND warranty_until IS NOT NULL "
+    "AND warranty_until >= CURRENT_DATE "
+    "AND warranty_until <= CURRENT_DATE + INTERVAL '30 days'"
+)
+_WARRANTY_EXPIRED_SQL = (
+    "status <> 'retired' AND warranty_until IS NOT NULL "
+    "AND warranty_until < CURRENT_DATE"
+)
+
+
+def _device_where(q, status, device_type, warranty_soon, warranty=""):
     """Filtreler için (WHERE parçası, parametreler). Parametreler her zaman parametrelidir."""
     where = []
     params = []
@@ -458,10 +425,11 @@ def _device_where(q, status, device_type, warranty_soon):
         where.append("device_type = %s")
         params.append(device_type)
     if warranty_soon:
-        where.append(
-            "warranty_until IS NOT NULL AND warranty_until >= CURRENT_DATE "
-            "AND warranty_until <= CURRENT_DATE + INTERVAL '30 days'"
-        )
+        where.append(_WARRANTY_SOON_SQL)
+    if warranty == "soon":
+        where.append(_WARRANTY_SOON_SQL)
+    elif warranty == "expired":
+        where.append(_WARRANTY_EXPIRED_SQL)
     return " AND ".join(where) if where else "TRUE", params
 
 
@@ -497,8 +465,10 @@ def device_summary(user: dict = Depends(current_user)):
             "count(*) FILTER (WHERE status = 'in_repair'), "
             "count(*) FILTER (WHERE status = 'retired'), "
             "count(*) FILTER (WHERE warranty_until IS NOT NULL "
-            "AND warranty_until >= CURRENT_DATE "
-            "AND warranty_until <= CURRENT_DATE + INTERVAL '30 days') "
+            "AND status <> 'retired' AND warranty_until >= CURRENT_DATE "
+            "AND warranty_until <= CURRENT_DATE + INTERVAL '30 days'), "
+            "count(*) FILTER (WHERE warranty_until IS NOT NULL "
+            "AND status <> 'retired' AND warranty_until < CURRENT_DATE) "
             "FROM devices"
         ).fetchone()
     return {
@@ -507,6 +477,7 @@ def device_summary(user: dict = Depends(current_user)):
         "in_repair": r[2],
         "retired": r[3],
         "warranty_soon": r[4],
+        "warranty_expired": r[5],
     }
 
 
@@ -528,13 +499,14 @@ def list_devices(
     status: str = Query("", max_length=30),
     type: str = Query("", max_length=50),
     warranty_soon: bool = Query(False),
+    warranty: str = Query("", pattern="^(soon|expired|)$"),
     sort: str = Query("id", max_length=30),
     order: str = Query("asc", pattern="^(asc|desc)$"),
     page: int = Query(1, ge=1),
     limit: int = Query(50, ge=1, le=200),
     user: dict = Depends(current_user),
 ):
-    where_sql, params = _device_where(q, status, type, warranty_soon)
+    where_sql, params = _device_where(q, status, type, warranty_soon, warranty)
     sort_col = _SORT_COLS.get(sort, "id")
     sort_dir = "ASC" if order == "asc" else "DESC"
     offset = (page - 1) * limit
@@ -581,6 +553,81 @@ def create_device(device: DeviceIn, user: dict = Depends(editor_or_admin)):
     except psycopg.errors.UniqueViolation as exc:
         raise HTTPException(status_code=409, detail=unique_message(exc)) from None
     return device_dict(row)
+
+
+class ImportIn(BaseModel):
+    csv_text: str = Field(min_length=1, max_length=2_000_000)
+
+
+IMPORT_FIELDS = (
+    "name", "asset_tag", "device_type", "owner", "location",
+    "status", "serial_number", "notes", "purchase_date", "warranty_until",
+)
+
+INSERT_DEVICE_SQL = (
+    "INSERT INTO devices (name, asset_tag, device_type, owner, location, "
+    "status, serial_number, notes, purchase_date, warranty_until) "
+    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id, name, asset_tag"
+)
+
+
+def _import_error_message(exc: Exception) -> str:
+    if isinstance(exc, psycopg.errors.UniqueViolation):
+        return "etiket veya seri numarası mevcut bir cihazla çakışıyor"
+    return "geçersiz veya eksik alan"
+
+
+@app.post("/devices/import")
+def import_devices(payload: ImportIn, user: dict = Depends(editor_or_admin)):
+    """Toplu cihaz girişi: satır satır doğrular, bozuk satırları raporlar, iyileri ekler."""
+    text = payload.csv_text.lstrip("﻿")
+    lines = text.splitlines()
+    if not lines:
+        raise HTTPException(status_code=400, detail="CSV boş")
+    delim = ";" if ";" in lines[0] else ","
+    reader = csv.DictReader(io.StringIO(text, newline=""), delimiter=delim)
+    head = {(f or "").strip().lower() for f in (reader.fieldnames or [])}
+    if not {"name", "asset_tag", "device_type"} <= head:
+        raise HTTPException(
+            status_code=400,
+            detail="CSV başlık satırı geçersiz: name, asset_tag, device_type kolonları zorunlu",
+        )
+    created = 0
+    errors = []
+    with get_conn() as conn:
+        for line_no, raw in enumerate(reader, start=2):
+            row = {
+                (k or "").strip().lower(): (v or "").strip()
+                for k, v in raw.items()
+                if k
+            }
+            conn.execute("SAVEPOINT row_sp")
+            try:
+                # Bos alanlar hic gonderilmez: status gibi alanlar pydantic
+                # defaultlarini kullansin (acikca None gondermek literali kirar).
+                data = {k: row.get(k) or "" for k in IMPORT_FIELDS}
+                device = DeviceIn(**{k: v for k, v in data.items() if v})
+                db_row = conn.execute(
+                    INSERT_DEVICE_SQL,
+                    (
+                        device.name,
+                        device.asset_tag,
+                        device.device_type,
+                        device.owner,
+                        device.location,
+                        device.status,
+                        device.serial_number,
+                        device.notes,
+                        device.purchase_date,
+                        device.warranty_until,
+                    ),
+                ).fetchone()
+                record_history(conn, db_row[0], db_row[1], db_row[2], "create", None, user["username"])
+                created += 1
+            except Exception as exc:
+                conn.execute("ROLLBACK TO SAVEPOINT row_sp")
+                errors.append({"line": line_no, "error": _import_error_message(exc)})
+    return {"created": created, "failed": len(errors), "errors": errors[:20]}
 
 
 @app.get("/devices/{device_id}")
