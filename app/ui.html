@@ -56,14 +56,24 @@
     </section>
 
     <section id="app-view" hidden>
-      <div class="stats">
-        <div class="stat" data-filter=""><span class="num" id="s-total">0</span><span class="label">Toplam cihaz</span></div>
-        <div class="stat active" data-filter="active"><span class="num" id="s-active">0</span><span class="label">Kullanımda</span></div>
-        <div class="stat in_repair" data-filter="in_repair"><span class="num" id="s-in_repair">0</span><span class="label">Tamirde</span></div>
-        <div class="stat retired" data-filter="retired"><span class="num" id="s-retired">0</span><span class="label">Emekli</span></div>
-        <div class="stat warranty" data-warranty="soon"><span class="num" id="s-warranty">0</span><span class="label">Garanti 30 gün içinde bitiyor</span></div>
-      </div>
+      <div class="layout">
+      <aside class="sidebar" aria-label="Filtreler ve görünümler">
+        <div class="side-title">Filtreler</div>
+        <div class="stat" data-filter=""><span class="label">Tümü</span><span class="num" id="s-total">0</span></div>
+        <div class="stat" data-filter="active"><span class="label">Kullanımda</span><span class="num" id="s-active">0</span></div>
+        <div class="stat" data-filter="in_repair"><span class="label">Tamirde</span><span class="num" id="s-in_repair">0</span></div>
+        <div class="stat" data-filter="retired"><span class="label">Emekli</span><span class="num" id="s-retired">0</span></div>
+        <div class="side-title">Garanti</div>
+        <div class="stat" data-warranty="expired"><span class="label">Süresi biten</span><span class="num" id="s-expired">0</span></div>
+        <div class="stat" data-warranty="soon"><span class="label">30 gün içinde</span><span class="num" id="s-warranty">0</span></div>
+        <div class="side-title">Görünüm</div>
+        <div class="view-toggle">
+          <button id="view-list" type="button" class="secondary active">Liste</button>
+          <button id="view-owner" type="button" class="secondary">Kimde ne var</button>
+        </div>
+      </aside>
 
+      <div class="content">
       <div class="toolbar">
         <h2>Cihazlar <span id="count"></span></h2>
         <div class="buttons">
@@ -110,10 +120,6 @@
         <select id="filter-type" aria-label="Türe göre filtrele">
           <option value="">Tüm türler</option>
         </select>
-        <div class="view-toggle">
-          <button id="view-list" type="button" class="secondary active">Liste</button>
-          <button id="view-owner" type="button" class="secondary">Kimde ne var</button>
-        </div>
       </div>
 
       <div id="bulk-bar" class="bulk-bar" hidden>
@@ -154,6 +160,8 @@
         </table>
       </div>
       <div id="owner-view" class="owner-grid" hidden></div>
+      </div><!-- /.content -->
+      </div><!-- /.layout -->
     </section>
   </main>
 
