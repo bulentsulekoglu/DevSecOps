@@ -465,6 +465,29 @@ def _device_where(q, status, device_type, warranty_soon):
     return " AND ".join(where) if where else "TRUE", params
 
 
+# Not: SQL metnine yalnızca YUKARIDAKI sabit fragmanlar ve _SORT_COLS/regex ile
+# doğrulanmış kolon/yön girdileri girer; kullanici verisi ASLA metne yazilmaz,
+# hepsi %s bagli parametre olarak gonderilir.
+
+
+def _device_count_sql(where_sql: str) -> str:
+    return "SELECT count(*) FROM devices WHERE " + where_sql
+
+
+def _device_rows_sql(where_sql: str, sort_col: str, sort_dir: str) -> str:
+    return (
+        "SELECT id, name, asset_tag, device_type, owner, location, status, "
+        "created_at, updated_at, serial_number, notes, purchase_date, "
+        "warranty_until FROM devices WHERE "
+        + where_sql
+        + " ORDER BY "
+        + sort_col
+        + " "
+        + sort_dir
+        + ", id ASC LIMIT %s OFFSET %s"
+    )
+
+
 @app.get("/devices/summary")
 def device_summary(user: dict = Depends(current_user)):
     with get_conn() as conn:
@@ -515,16 +538,12 @@ def list_devices(
     sort_col = _SORT_COLS.get(sort, "id")
     sort_dir = "ASC" if order == "asc" else "DESC"
     offset = (page - 1) * limit
+    count_sql = _device_count_sql(where_sql)
+    rows_sql = _device_rows_sql(where_sql, sort_col, sort_dir)
     with get_conn() as conn:
-        total = conn.execute(
-            f"SELECT count(*) FROM devices WHERE {where_sql}", params
-        ).fetchone()[0]
+        total = conn.execute(count_sql, params).fetchone()[0]
         rows = conn.execute(
-            f"SELECT id, name, asset_tag, device_type, owner, location, status, "
-            f"created_at, updated_at, serial_number, notes, purchase_date, "
-            f"warranty_until FROM devices WHERE {where_sql} "
-            f"ORDER BY {sort_col} {sort_dir}, id ASC LIMIT %s OFFSET %s",
-            (*params, limit, offset),
+            rows_sql, (*params, limit, offset)
         ).fetchall()
     response.headers["X-Total-Count"] = str(total)
     response.headers["X-Page"] = str(page)
