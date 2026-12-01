@@ -122,6 +122,8 @@
         </select>
       </div>
 
+      <div id="chips" class="chips" hidden aria-label="Uygulanan filtreler"></div>
+
       <div id="bulk-bar" class="bulk-bar" hidden>
         <strong><span id="bulk-count">0</span> cihaz seçili</strong>
         <input id="bulk-owner" maxlength="100" placeholder="Yeni sahibi" aria-label="Yeni sahibi">
@@ -138,7 +140,10 @@
       </div>
 
       <p id="list-error" class="error" role="alert"></p>
-      <p id="empty" hidden></p>
+      <div id="empty" class="empty-state" hidden>
+        <span id="empty-text"></span>
+        <button id="empty-reset" type="button" class="secondary" hidden>Filtreleri temizle</button>
+      </div>
 
       <div id="list-view" class="table-wrap">
         <table>
@@ -159,8 +164,30 @@
           <tbody id="rows"></tbody>
         </table>
       </div>
+      <div id="pager" class="pager" hidden>
+        <button id="pg-first" type="button" class="secondary" aria-label="İlk sayfa">«</button>
+        <button id="pg-prev" type="button" class="secondary" aria-label="Önceki sayfa">‹</button>
+        <span id="pg-info"></span>
+        <button id="pg-next" type="button" class="secondary" aria-label="Sonraki sayfa">›</button>
+        <button id="pg-last" type="button" class="secondary" aria-label="Son sayfa">»</button>
+      </div>
       <div id="owner-view" class="owner-grid" hidden></div>
       </div><!-- /.content -->
+
+      <aside id="rail" aria-label="Özet ve hareketler">
+        <section>
+          <h4>Durum dağılımı</h4>
+          <div id="rail-bars"></div>
+        </section>
+        <section>
+          <h4>Garanti</h4>
+          <div id="rail-warranty"></div>
+        </section>
+        <section>
+          <h4>Son hareketler</h4>
+          <ul id="rail-history" class="rail-list"></ul>
+        </section>
+      </aside>
       </div><!-- /.layout -->
     </section>
   </main>

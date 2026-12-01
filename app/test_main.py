@@ -580,19 +580,33 @@ def test_devices_summary_sayaci(client, auth):
 
     fut = (datetime.date.today() + datetime.timedelta(days=10)).isoformat()
     yuz = (datetime.date.today() + datetime.timedelta(days=60)).isoformat()
+    gec = (datetime.date.today() - datetime.timedelta(days=10)).isoformat()
     assert client.post("/devices", json={"name": "Bir", "asset_tag": "LT-S1", "device_type": "laptop", "status": "active"}, headers=auth).status_code == 201
     assert client.post("/devices", json={"name": "İki", "asset_tag": "LT-S2", "device_type": "laptop", "status": "active", "warranty_until": fut}, headers=auth).status_code == 201
     assert client.post("/devices", json={"name": "Üç", "asset_tag": "LT-S3", "device_type": "laptop", "status": "in_repair", "warranty_until": yuz}, headers=auth).status_code == 201
     assert client.post("/devices", json={"name": "Dört", "asset_tag": "LT-S4", "device_type": "laptop", "status": "retired"}, headers=auth).status_code == 201
+    assert client.post("/devices", json={"name": "Beş", "asset_tag": "LT-S5", "device_type": "laptop", "status": "active", "warranty_until": gec}, headers=auth).status_code == 201
+    assert client.post("/devices", json={"name": "Altı", "asset_tag": "LT-S6", "device_type": "laptop", "status": "retired", "warranty_until": gec}, headers=auth).status_code == 201
 
     r = client.get("/devices/summary", headers=auth)
     assert r.status_code == 200
     j = r.json()
-    assert j["total"] == 4
-    assert j["active"] == 2
+    assert j["total"] == 6
+    assert j["active"] == 3
     assert j["in_repair"] == 1
-    assert j["retired"] == 1
+    assert j["retired"] == 2
     assert j["warranty_soon"] == 1
+    # Emekli cihaz garanti sayacina girmez: sadece aktif/tamirdeki sayilir
+    assert j["warranty_expired"] == 1
+
+    r = client.get("/devices?warranty=expired", headers=auth)
+    assert [d["name"] for d in r.json()] == ["Beş"]
+    assert r.headers["X-Total-Count"] == "1"
+
+    r = client.get("/devices?warranty=soon", headers=auth)
+    assert [d["name"] for d in r.json()] == ["İki"]
+
+    assert client.get("/devices?warranty=olmaz", headers=auth).status_code == 422
 
 
 def test_devices_warranty_soon_filtresi(client, auth):

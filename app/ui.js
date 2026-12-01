@@ -8,14 +8,24 @@ const SORT_KEYS = ["id", "name", "asset_tag", "device_type", "owner", "location"
 const PREF_KEY = "ui-prefs";
 let token = null;
 let editingId = null;
-let allDevices = [];
+let allDevices = [];        // yalnizca "kimde ne var" modunda tam liste
+let listRows = [];          // liste modu: sunucudan gelen aktif sayfa
+let listData = { total: 0, pages: 1 };
+let summary = null;         // /devices/summary cevabisi
+let typesCache = [];        // /devices/types
+let rowsById = new Map();   // secim/toplu islem icin gorunur satir haritasi
+let loading = false;
+let loadSeq = 0;
+let searchTimer = null;
 let visibleDevices = [];
 let pendingType = "";
 let toastTimer = null;
 let me = null;
 let resetTarget = null;
+const PAGE_SIZE = 25;
+const CSV_PAGE_CAP = 25;    // CSV disa aktariminda en fazla cekilecek sayfa
 const selected = new Set();
-const view = { mode: "list", sortKey: "id", sortDir: 1, warranty: "" };
+const view = { mode: "list", sortKey: "id", sortDir: 1, warranty: "", page: 1 };
 
 // --- Tarayıcı depolaması (engellenmiş olabilir, her yerde try/catch) ---
 
@@ -81,6 +91,90 @@ async function api(path, options = {}) {
   return res.status === 204 ? null : res.json();
 }
 
+// api() basliklari düsürüyor; sayfalama basliklari icin savsurucu versiyon.
+async function apiFull(path) {
+  const headers = { "Content-Type": "application/json" };
+  if (token) headers["Authorization"] = "Bearer " + token;
+  const res = await fetch(path, Object.assign({ headers }, arguments[1] || {}));
+  if (res.status === 401 && token) { token = null; saveToken(null); show(false); }
+  if (!res.ok) {
+    let msg = "İşlem başarısız (" + res.status + ")";
+    try { msg = (await res.json()).detail || msg; } catch (e) { /* detay yok */ }
+    throw new Error(msg);
+  }
+  return { data: res.status === 204 ? null : await res.json(), headers: res.headers };
+}
+
+// --- Sunucu tarafa filtre parametreleri ---
+
+function listParams(page, limit) {
+  const p = new URLSearchParams();
+  const q = $("search").value.trim();
+  if (q) p.set("q", q);
+  const status = $("filter-status").value;
+  if (status) p.set("status", status);
+  const type = $("filter-type").value;
+  if (type) p.set("type", type);
+  if (view.warranty) p.set("warranty", view.warranty);
+  if (view.sortKey !== "id") p.set("sort", view.sortKey);
+  if (view.sortDir === -1) p.set("order", "desc");
+  p.set("page", String(page || view.page || 1));
+  p.set("limit", String(limit || PAGE_SIZE));
+  return p.toString();
+}
+
+function activeFilters() {
+  const out = [];
+  const q = $("search").value.trim();
+  if (q) out.push({ key: "q", label: "Arama: “" + q + "”" });
+  const status = $("filter-status").value;
+  if (status) out.push({ key: "status", label: STATUS[status] || status });
+  const type = $("filter-type").value;
+  if (type) out.push({ key: "type", label: "Tür: " + type });
+  if (view.warranty) {
+    out.push({ key: "warranty", label: view.warranty === "expired" ? "Garantisi biten" : "Garanti ≤30 gün" });
+  }
+  return out;
+}
+
+function clearFilter(key) {
+  if (key === "q") $("search").value = "";
+  else if (key === "status") $("filter-status").value = "";
+  else if (key === "type") $("filter-type").value = "";
+  else if (key === "warranty") view.warranty = "";
+  view.page = 1;
+}
+
+// --- URL durumu: filtreler paylasilabilir olsun ---
+
+function syncUrl() {
+  const p = new URLSearchParams();
+  const q = $("search").value.trim();
+  if (q) p.set("q", q);
+  if ($("filter-status").value) p.set("durum", $("filter-status").value);
+  if ($("filter-type").value) p.set("tur", $("filter-type").value);
+  if (view.warranty) p.set("garanti", view.warranty);
+  if (view.mode !== "list") p.set("gorunum", view.mode);
+  if (view.page > 1) p.set("sayfa", String(view.page));
+  const url = location.pathname + (p.toString() ? "?" + p.toString() : "");
+  history.replaceState(null, "", url);
+}
+
+function parseUrl() {
+  const p = new URLSearchParams(location.search);
+  if (!p.toString()) return;
+  $("search").value = p.get("q") || "";
+  const durum = p.get("durum") || "";
+  if (durum in STATUS) $("filter-status").value = durum;
+  const tur = p.get("tur");
+  if (tur) pendingType = tur;
+  const garanti = p.get("garanti");
+  if (garanti === "soon" || garanti === "expired") view.warranty = garanti;
+  if (p.get("gorunum") === "owner") view.mode = "owner";
+  const sayfa = parseInt(p.get("sayfa") || "1", 10);
+  if (sayfa > 1) view.page = sayfa;
+}
+
 function show(loggedIn) {
   $("login-view").hidden = loggedIn;
   $("app-view").hidden = !loggedIn;
@@ -101,29 +195,8 @@ function signOut() {
 
 // --- Süzme, sıralama, gruplama, CSV (saf fonksiyonlar) ---
 
-function filterDevices(devices, query, status, type, warranty, today) {
-  const q = (query || "").trim().toLowerCase();
-  return devices.filter((d) => {
-    if (status && d.status !== status) return false;
-    if (type && d.device_type !== type) return false;
-    if (warranty && warrantyState(d, today) !== warranty) return false;
-    if (!q) return true;
-    return FIELDS.some((f) => (d[f] || "").toLowerCase().includes(q));
-  });
-}
-
-function sortDevices(devices, key, dir) {
-  const copy = devices.slice();
-  copy.sort((a, b) => {
-    if (key === "id") return (a.id - b.id) * dir;
-    const x = a[key] || "";
-    const y = b[key] || "";
-    if (!x && y) return 1;
-    if (x && !y) return -1;
-    return x.localeCompare(y, "tr") * dir;
-  });
-  return copy;
-}
+// Filtreleme ve siralama artik sunucu tarafinda (/devices sorgu parametreleri).
+// groupByOwner "kimde ne var" modu icin istemcide calismaya devam eder.
 
 function groupByOwner(devices) {
   const groups = new Map();
@@ -302,24 +375,98 @@ function renderOwners(devices) {
   }
 }
 
-function renderStats(devices) {
-  const counts = countByStatus(devices);
-  const today = todayIso();
+// Sayclar sunucudan gelir: filtre uygulanmis liste yanlis toplam saymasin.
+async function refreshSummary() {
+  try {
+    summary = await api("/devices/summary");
+  } catch (e) {
+    summary = null;
+  }
+  renderStats();
+  renderRail();
+}
+
+function renderStats() {
+  const counts = summary || { total: 0, active: 0, in_repair: 0, retired: 0, warranty_expired: 0, warranty_soon: 0 };
   const values = {
     "s-total": counts.total,
     "s-active": counts.active,
     "s-in_repair": counts.in_repair,
     "s-retired": counts.retired,
-    "s-expired": devices.filter((d) => warrantyState(d, today) === "expired").length,
-    "s-warranty": devices.filter((d) => warrantyState(d, today) === "soon").length,
+    "s-expired": counts.warranty_expired,
+    "s-warranty": counts.warranty_soon,
   };
   for (const [id, value] of Object.entries(values)) {
     const el = $(id);
-    el.textContent = String(value);
+    el.textContent = String(value || 0);
     // Sifir sayan satir soluk gorunur: renk, dikkat ceken gercek veriye ait.
-    el.closest(".stat").classList.toggle("zero", value === 0);
+    el.closest(".stat").classList.toggle("zero", !value);
   }
   updateNav();
+}
+
+// --- Sag bilgi rayi ---
+
+function renderRail() {
+  const bars = $("rail-bars");
+  const war = $("rail-warranty");
+  if (!bars || !summary) return;
+  const total = summary.total || 1;
+  bars.replaceChildren();
+  for (const [key, label, color] of [["active", "Kullanımda", "var(--ok)"], ["in_repair", "Tamirde", "var(--warn)"], ["retired", "Emekli", "var(--muted)"]]) {
+    const row = document.createElement("div");
+    row.className = "bar-row";
+    const lab = document.createElement("span");
+    lab.textContent = label;
+    const track = document.createElement("div");
+    track.className = "bar-track";
+    const fill = document.createElement("div");
+    fill.className = "bar-fill";
+    fill.style.width = Math.round(100 * (summary[key] || 0) / total) + "%";
+    fill.style.background = color;
+    track.append(fill);
+    row.append(lab, track);
+    bars.append(row);
+  }
+  war.replaceChildren();
+  for (const [wkey, text, cls] of [["expired", summary.warranty_expired + " cihazın garantisi bitti", "expired"], ["soon", (summary.warranty_soon || 0) + " cihazın garantisi ≤30 gün", "soon"]]) {
+    const item = document.createElement("button");
+    item.type = "button";
+    item.className = "rail-w " + cls;
+    item.hidden = !((wkey === "expired" ? summary.warranty_expired : summary.warranty_soon));
+    item.textContent = text;
+    item.addEventListener("click", () => {
+      view.warranty = view.warranty === wkey ? "" : wkey;
+      view.page = 1;
+      loadDevices();
+    });
+    war.append(item);
+  }
+}
+
+async function refreshRailHistory() {
+  const list = $("rail-history");
+  if (!list) return;
+  try {
+    const entries = await api("/history?limit=6");
+    list.replaceChildren();
+    if (entries.length === 0) {
+      const li = document.createElement("li");
+      li.textContent = "Hareket yok.";
+      list.append(li);
+    }
+    for (const e of entries) {
+      const li = document.createElement("li");
+      const head = document.createElement("div");
+      head.className = "change";
+      head.textContent = (ACTIONS[e.action] || e.action) + " · " + e.device_name;
+      const meta = document.createElement("div");
+      meta.className = "meta";
+      meta.textContent = e.username + " · " + new Date(e.created_at).toLocaleString("tr-TR", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+      li.append(head, meta);
+      list.append(li);
+    }
+  } catch (e) { /* ray gecici olarak bos kalir */ }
 }
 
 // Sidebar'daki aktif filtre satirini secim durumuna gore isaretler.
@@ -333,23 +480,28 @@ function updateNav() {
   }
 }
 
-function refreshTypeFilter(devices) {
+// Tur secenekleri artk /devices/types ucundan gelir (limit=200 istemci taramasi yok).
+async function refreshTypes() {
+  try {
+    typesCache = await api("/devices/types");
+  } catch (e) {
+    typesCache = [];
+  }
   const select = $("filter-type");
   const current = select.value || pendingType;
   pendingType = "";
-  const types = [...new Set(devices.map((d) => d.device_type))].sort((a, b) => a.localeCompare(b, "tr"));
   select.replaceChildren();
   const all = document.createElement("option");
   all.value = "";
   all.textContent = "Tüm türler";
   select.append(all);
-  for (const t of types) {
+  for (const t of typesCache) {
     const opt = document.createElement("option");
     opt.value = t;
     opt.textContent = t;
     select.append(opt);
   }
-  select.value = types.includes(current) ? current : "";
+  select.value = typesCache.includes(current) ? current : "";
 }
 
 function updateSortHeaders() {
@@ -368,31 +520,100 @@ function updateBulkBar() {
   $("select-all").checked = all;
 }
 
-function render() {
-  const existing = new Set(allDevices.map((d) => d.id));
-  for (const id of [...selected]) {
-    if (!existing.has(id)) selected.delete(id);
+function renderChips() {
+  const box = $("chips");
+  const filters = activeFilters();
+  box.hidden = view.mode !== "list" || filters.length === 0;
+  box.replaceChildren();
+  for (const f of filters) {
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = "chip";
+    chip.textContent = f.label + " ✕";
+    chip.setAttribute("aria-label", f.label + " filtresini kaldır");
+    chip.addEventListener("click", () => {
+      clearFilter(f.key);
+      loadDevices();
+    });
+    box.append(chip);
   }
-  renderStats(allDevices);
-  refreshTypeFilter(allDevices);
-  const filtered = filterDevices(
-    allDevices, $("search").value, $("filter-status").value, $("filter-type").value,
-    view.warranty, todayIso(),
-  );
-  visibleDevices = sortDevices(filtered, view.sortKey, view.sortDir);
-  const filtering = filtered.length !== allDevices.length;
-  $("count").textContent = "(" + (filtering ? filtered.length + " / " + allDevices.length : allDevices.length) + ")";
-  $("empty").hidden = filtered.length > 0;
-  $("empty").textContent = allDevices.length === 0 ? "Henüz cihaz yok." : "Aramaya uyan cihaz yok.";
-  $("list-view").hidden = view.mode !== "list" || filtered.length === 0;
-  $("owner-view").hidden = view.mode !== "owner" || filtered.length === 0;
+  if (filters.length > 1) {
+    const all = document.createElement("button");
+    all.type = "button";
+    all.className = "chip clear-all";
+    all.textContent = "Tümünü temizle";
+    all.addEventListener("click", () => {
+      for (const f of filters) clearFilter(f.key);
+      loadDevices();
+    });
+    box.append(all);
+  }
+}
+
+function renderPager() {
+  const box = $("pager");
+  if (view.mode !== "list" || loading) { box.hidden = true; return; }
+  const pages = listData.pages;
+  box.hidden = pages <= 1 && listData.total <= PAGE_SIZE;
+  $("pg-info").textContent = listData.total + " cihaz · sayfa " + view.page + "/" + pages;
+  $("pg-prev").disabled = view.page <= 1;
+  $("pg-first").disabled = view.page <= 1;
+  $("pg-next").disabled = view.page >= pages;
+  $("pg-last").disabled = view.page >= pages;
+}
+
+function renderSkeleton() {
+  const body = $("rows");
+  body.replaceChildren();
+  for (let i = 0; i < 5; i++) {
+    const tr = document.createElement("tr");
+    tr.className = "skeleton";
+    for (let c = 0; c < 10; c++) {
+      const td = document.createElement("td");
+      const sk = document.createElement("span");
+      sk.className = "sk" + (c === 0 ? " sk-sm" : c === 9 ? " sk-xs" : "");
+      td.append(sk);
+      tr.append(td);
+    }
+    body.append(tr);
+  }
+}
+
+function render() {
+  const rows = view.mode === "list" ? listRows : allDevices;
+  visibleDevices = rows;
+  rowsById = new Map(rows.map((d) => [d.id, d]));
+  for (const id of [...selected]) {
+    if (!rowsById.has(id)) selected.delete(id);
+  }
+  const totalAll = summary ? summary.total : listData.total;
+  const filtering = activeFilters().length > 0;
+  $("count").textContent = "(" + (filtering ? listData.total + " / " + totalAll : totalAll) + ")";
+  const showEmpty = !loading && rows.length === 0 && (view.mode === "list" ? listData.total === 0 : true);
+  $("empty").hidden = !showEmpty;
+  if (showEmpty) {
+    $("empty-text").textContent = (summary ? summary.total === 0 : !filtering)
+      ? "Henüz cihaz yok. İlk cihazı eklemek için “Yeni cihaz” düğmesini kullanın."
+      : "Bu filtreye uyan cihaz yok.";
+    $("empty-reset").hidden = !filtering;
+  }
+  $("list-view").hidden = view.mode !== "list" || (rows.length === 0 && !loading);
+  $("owner-view").hidden = view.mode !== "owner" || allDevices.length === 0;
   $("view-list").classList.toggle("active", view.mode === "list");
   $("view-owner").classList.toggle("active", view.mode === "owner");
   updateSortHeaders();
-  if (view.mode === "list") renderRows(visibleDevices);
-  else renderOwners(visibleDevices);
+  if (view.mode === "list") {
+    if (loading) renderSkeleton();
+    else renderRows(rows);
+  } else {
+    renderOwners(rows);
+  }
+  updateNav();
+  renderChips();
+  renderPager();
   updateBulkBar();
   savePrefs();
+  syncUrl();
 }
 
 // --- Bildirim ve onay penceresi ---
@@ -423,14 +644,55 @@ function confirmDialog(text) {
 
 // --- Veri işlemleri ---
 
+// Tek yuklenici: mod listeyse sunucudan sayfa, owner modunda tum sayfalar toplanir.
 async function loadDevices() {
   $("list-error").textContent = "";
-  try {
-    allDevices = await api("/devices?limit=200");
+  const seq = ++loadSeq;
+  refreshSummary();
+  refreshTypes();
+  refreshRailHistory();
+  if (view.mode === "owner") {
+    loading = true;
     render();
+    try {
+      const first = await apiFull("/devices?page=1&limit=200&sort=name&order=asc");
+      let rows = first.data;
+      const pages = Number(first.headers.get("X-Total-Pages") || 1);
+      for (let p = 2; p <= Math.min(pages, CSV_PAGE_CAP); p++) {
+        rows = rows.concat(await api("/devices?page=" + p + "&limit=200&sort=name&order=asc"));
+      }
+      if (seq !== loadSeq) return;
+      allDevices = rows;
+    } catch (e) {
+      $("list-error").textContent = e.message;
+    }
+    loading = false;
+    render();
+    return;
+  }
+  loading = true;
+  render();
+  try {
+    const res = await apiFull("/devices?" + listParams());
+    if (seq !== loadSeq) return;
+    listRows = res.data;
+    listData = {
+      total: Number(res.headers.get("X-Total-Count") || String(res.data.length)),
+      pages: Number(res.headers.get("X-Total-Pages") || "1"),
+    };
+    if (view.page > listData.pages) { // filtre kuculdu: son sayfaya daralt
+      view.page = Math.max(1, listData.pages);
+      loading = false;
+      return loadDevices();
+    }
   } catch (e) {
+    if (seq !== loadSeq) return;
+    listRows = [];
+    listData = { total: 0, pages: 1 };
     $("list-error").textContent = e.message;
   }
+  loading = false;
+  render();
 }
 
 function openForm(device) {
@@ -469,7 +731,7 @@ async function removeDevice(device) {
 }
 
 async function bulkRun(label, action) {
-  const targets = allDevices.filter((d) => selected.has(d.id));
+  const targets = [...selected].map((id) => rowsById.get(id)).filter(Boolean);
   if (targets.length === 0) return;
   if (!(await confirmDialog(targets.length + " cihaz için işlem: " + label + ". Devam edilsin mi?"))) return;
   let ok = 0;
@@ -491,8 +753,23 @@ function bulkUpdate(label, changes) {
   return bulkRun(label, (d) => api("/devices/" + d.id, { method: "PUT", body: JSON.stringify(bulkBody(d, changes)) }));
 }
 
-function downloadCsv() {
-  const blob = new Blob(["\uFEFF" + toCsv(visibleDevices)], { type: "text/csv;charset=utf-8" });
+// CSV, ekrandaki sayfayi degil aktif filtrenin TAMAMINI indirir (sayfalar dolanir).
+async function downloadCsv() {
+  let rows = [];
+  try {
+    let page = 1;
+    for (;;) {
+      const res = await apiFull("/devices?" + listParams(page, 200));
+      rows = rows.concat(res.data);
+      const pages = Number(res.headers.get("X-Total-Pages") || "1");
+      if (page >= pages || page >= CSV_PAGE_CAP) break;
+      page += 1;
+    }
+  } catch (e) {
+    $("list-error").textContent = e.message;
+    return;
+  }
+  const blob = new Blob(["\\uFEFF" + toCsv(rows)], { type: "text/csv;charset=utf-8" });
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
@@ -501,7 +778,7 @@ function downloadCsv() {
   link.click();
   link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
-  showToast(visibleDevices.length + " cihaz CSV olarak indirildi", false);
+  showToast(rows.length + " cihaz CSV olarak indirildi", false);
 }
 
 function toggleTheme() {
@@ -625,14 +902,25 @@ $("logout").addEventListener("click", async () => {
 
 $("new-btn").addEventListener("click", () => openForm(null));
 $("cancel-btn").addEventListener("click", closeForm);
-$("csv-btn").addEventListener("click", downloadCsv);
+$("csv-btn").addEventListener("click", () => { downloadCsv(); });
 $("print-btn").addEventListener("click", () => window.print());
 $("theme-btn").addEventListener("click", toggleTheme);
-$("search").addEventListener("input", render);
-$("filter-status").addEventListener("change", render);
-$("filter-type").addEventListener("change", render);
-$("view-list").addEventListener("click", () => { view.mode = "list"; render(); });
-$("view-owner").addEventListener("click", () => { view.mode = "owner"; render(); });
+$("search").addEventListener("input", () => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => { view.page = 1; loadDevices(); }, 300);
+});
+$("filter-status").addEventListener("change", () => { view.page = 1; loadDevices(); });
+$("filter-type").addEventListener("change", () => { view.page = 1; loadDevices(); });
+$("view-list").addEventListener("click", () => { view.mode = "list"; view.page = 1; loadDevices(); });
+$("view-owner").addEventListener("click", () => { view.mode = "owner"; loadDevices(); });
+$("empty-reset").addEventListener("click", () => {
+  clearFilter("q"); clearFilter("status"); clearFilter("type"); clearFilter("warranty");
+  loadDevices();
+});
+$("pg-first").addEventListener("click", () => { view.page = 1; loadDevices(); });
+$("pg-prev").addEventListener("click", () => { view.page = Math.max(1, view.page - 1); loadDevices(); });
+$("pg-next").addEventListener("click", () => { view.page += 1; loadDevices(); });
+$("pg-last").addEventListener("click", () => { view.page = listData.pages; loadDevices(); });
 
 $("select-all").addEventListener("change", () => {
   for (const d of visibleDevices) {
@@ -664,7 +952,8 @@ for (const b of document.querySelectorAll(".th-btn")) {
   b.addEventListener("click", () => {
     if (view.sortKey === b.dataset.sort) view.sortDir = -view.sortDir;
     else { view.sortKey = b.dataset.sort; view.sortDir = 1; }
-    render();
+    view.page = 1;
+    loadDevices();
   });
 }
 
@@ -676,7 +965,8 @@ for (const card of document.querySelectorAll(".stat")) {
       view.warranty = "";
       $("filter-status").value = card.dataset.filter;
     }
-    render();
+    view.page = 1;
+    loadDevices();
   });
 }
 
@@ -897,6 +1187,7 @@ $("user-add-form").addEventListener("submit", async (event) => {
 });
 
 restorePrefs();
+parseUrl();
 token = loadToken();
 show(Boolean(token));
 if (token) { loadMe(); loadDevices(); }

@@ -439,7 +439,18 @@ _SORT_COLS = {
 }
 
 
-def _device_where(q, status, device_type, warranty_soon):
+_WARRANTY_SOON_SQL = (
+    "status <> 'retired' AND warranty_until IS NOT NULL "
+    "AND warranty_until >= CURRENT_DATE "
+    "AND warranty_until <= CURRENT_DATE + INTERVAL '30 days'"
+)
+_WARRANTY_EXPIRED_SQL = (
+    "status <> 'retired' AND warranty_until IS NOT NULL "
+    "AND warranty_until < CURRENT_DATE"
+)
+
+
+def _device_where(q, status, device_type, warranty_soon, warranty=""):
     """Filtreler için (WHERE parçası, parametreler). Parametreler her zaman parametrelidir."""
     where = []
     params = []
@@ -458,10 +469,11 @@ def _device_where(q, status, device_type, warranty_soon):
         where.append("device_type = %s")
         params.append(device_type)
     if warranty_soon:
-        where.append(
-            "warranty_until IS NOT NULL AND warranty_until >= CURRENT_DATE "
-            "AND warranty_until <= CURRENT_DATE + INTERVAL '30 days'"
-        )
+        where.append(_WARRANTY_SOON_SQL)
+    if warranty == "soon":
+        where.append(_WARRANTY_SOON_SQL)
+    elif warranty == "expired":
+        where.append(_WARRANTY_EXPIRED_SQL)
     return " AND ".join(where) if where else "TRUE", params
 
 
@@ -497,8 +509,10 @@ def device_summary(user: dict = Depends(current_user)):
             "count(*) FILTER (WHERE status = 'in_repair'), "
             "count(*) FILTER (WHERE status = 'retired'), "
             "count(*) FILTER (WHERE warranty_until IS NOT NULL "
-            "AND warranty_until >= CURRENT_DATE "
-            "AND warranty_until <= CURRENT_DATE + INTERVAL '30 days') "
+            "AND status <> 'retired' AND warranty_until >= CURRENT_DATE "
+            "AND warranty_until <= CURRENT_DATE + INTERVAL '30 days'), "
+            "count(*) FILTER (WHERE warranty_until IS NOT NULL "
+            "AND status <> 'retired' AND warranty_until < CURRENT_DATE) "
             "FROM devices"
         ).fetchone()
     return {
@@ -507,6 +521,7 @@ def device_summary(user: dict = Depends(current_user)):
         "in_repair": r[2],
         "retired": r[3],
         "warranty_soon": r[4],
+        "warranty_expired": r[5],
     }
 
 
@@ -528,13 +543,14 @@ def list_devices(
     status: str = Query("", max_length=30),
     type: str = Query("", max_length=50),
     warranty_soon: bool = Query(False),
+    warranty: str = Query("", pattern="^(soon|expired|)$"),
     sort: str = Query("id", max_length=30),
     order: str = Query("asc", pattern="^(asc|desc)$"),
     page: int = Query(1, ge=1),
     limit: int = Query(50, ge=1, le=200),
     user: dict = Depends(current_user),
 ):
-    where_sql, params = _device_where(q, status, type, warranty_soon)
+    where_sql, params = _device_where(q, status, type, warranty_soon, warranty)
     sort_col = _SORT_COLS.get(sort, "id")
     sort_dir = "ASC" if order == "asc" else "DESC"
     offset = (page - 1) * limit
