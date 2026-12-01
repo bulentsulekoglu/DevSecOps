@@ -529,3 +529,88 @@ def test_version_has_release_number(client):
     r = client.get("/version")
     assert r.status_code == 200
     assert re.fullmatch(r"\d+\.\d+\.\d+", r.json()["release"])
+
+
+def test_devices_sayfalama_ve_toplam_basligi(client, auth):
+    for i in range(3):
+        body = {"name": f"Cihaz {i}", "asset_tag": f"LT-P{i}", "device_type": "laptop"}
+        assert client.post("/devices", json=body, headers=auth).status_code == 201
+
+    r = client.get("/devices?page=1&limit=2", headers=auth)
+    assert r.status_code == 200
+    assert len(r.json()) == 2
+    assert r.headers["X-Total-Count"] == "3"
+    assert r.headers["X-Total-Pages"] == "2"
+
+    r = client.get("/devices?page=2&limit=2", headers=auth)
+    assert len(r.json()) == 1
+
+    r = client.get("/devices?page=3&limit=2", headers=auth)
+    assert r.json() == []
+
+
+def test_devices_filtre_siralama_ve_arama(client, auth):
+    a = {"name": "Dizüstü A", "asset_tag": "LT-F1", "device_type": "laptop", "status": "active", "owner": "ayse"}
+    b = {"name": "Dizüstü B", "asset_tag": "LT-F2", "device_type": "laptop", "status": "in_repair", "owner": "mehmet"}
+    c = {"name": "Tablet C", "asset_tag": "LT-F3", "device_type": "tablet", "status": "active", "owner": "ayse"}
+    for item in (a, b, c):
+        assert client.post("/devices", json=item, headers=auth).status_code == 201
+
+    r = client.get("/devices?status=active", headers=auth)
+    names = [d["name"] for d in r.json()]
+    assert "Dizüstü A" in names and "Tablet C" in names and "Dizüstü B" not in names
+
+    r = client.get("/devices?type=tablet", headers=auth)
+    assert [d["name"] for d in r.json()] == ["Tablet C"]
+
+    r = client.get("/devices?q=Dizüstü", headers=auth)
+    names = [d["name"] for d in r.json()]
+    assert "Dizüstü A" in names and "Dizüstü B" in names and "Tablet C" not in names
+
+    r = client.get("/devices?q=yok-boyle-bir-sey", headers=auth)
+    assert r.json() == []
+
+    r = client.get("/devices?sort=name&order=desc", headers=auth)
+    names = [d["name"] for d in r.json()]
+    assert names == sorted(names, reverse=True)
+
+
+def test_devices_summary_sayaci(client, auth):
+    import datetime
+
+    fut = (datetime.date.today() + datetime.timedelta(days=10)).isoformat()
+    yuz = (datetime.date.today() + datetime.timedelta(days=60)).isoformat()
+    assert client.post("/devices", json={"name": "Bir", "asset_tag": "LT-S1", "device_type": "laptop", "status": "active"}, headers=auth).status_code == 201
+    assert client.post("/devices", json={"name": "İki", "asset_tag": "LT-S2", "device_type": "laptop", "status": "active", "warranty_until": fut}, headers=auth).status_code == 201
+    assert client.post("/devices", json={"name": "Üç", "asset_tag": "LT-S3", "device_type": "laptop", "status": "in_repair", "warranty_until": yuz}, headers=auth).status_code == 201
+    assert client.post("/devices", json={"name": "Dört", "asset_tag": "LT-S4", "device_type": "laptop", "status": "retired"}, headers=auth).status_code == 201
+
+    r = client.get("/devices/summary", headers=auth)
+    assert r.status_code == 200
+    j = r.json()
+    assert j["total"] == 4
+    assert j["active"] == 2
+    assert j["in_repair"] == 1
+    assert j["retired"] == 1
+    assert j["warranty_soon"] == 1
+
+
+def test_devices_warranty_soon_filtresi(client, auth):
+    import datetime
+
+    fut = (datetime.date.today() + datetime.timedelta(days=10)).isoformat()
+    assert client.post("/devices", json={"name": "Bir", "asset_tag": "LT-W1", "device_type": "laptop", "warranty_until": fut}, headers=auth).status_code == 201
+    assert client.post("/devices", json={"name": "İki", "asset_tag": "LT-W2", "device_type": "laptop"}, headers=auth).status_code == 201
+
+    r = client.get("/devices?warranty_soon=true", headers=auth)
+    assert [d["name"] for d in r.json()] == ["Bir"]
+
+
+def test_devices_types_list(client, auth):
+    for item in [{"name": "Bir", "asset_tag": "LT-T1", "device_type": "laptop"},
+                 {"name": "İki", "asset_tag": "LT-T2", "device_type": "tablet"},
+                 {"name": "Üç", "asset_tag": "LT-T3", "device_type": "laptop"}]:
+        assert client.post("/devices", json=item, headers=auth).status_code == 201
+    r = client.get("/devices/types", headers=auth)
+    assert r.status_code == 200
+    assert r.json() == ["laptop", "tablet"]

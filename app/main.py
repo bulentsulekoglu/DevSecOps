@@ -426,19 +426,109 @@ def history_dict(r) -> dict:
     }
 
 
-@app.get("/devices")
-def list_devices(
-    limit: int = Query(50, ge=1, le=200),
-    offset: int = Query(0, ge=0),
-    user: dict = Depends(current_user),
-):
+_SORT_COLS = {
+    "id": "id",
+    "name": "name",
+    "asset_tag": "asset_tag",
+    "device_type": "device_type",
+    "owner": "owner",
+    "location": "location",
+    "status": "status",
+    "serial_number": "serial_number",
+    "warranty_until": "warranty_until",
+}
+
+
+def _device_where(q, status, device_type, warranty_soon):
+    """Filtreler için (WHERE parçası, parametreler). Parametreler her zaman parametrelidir."""
+    where = []
+    params = []
+    if q and q.strip():
+        like = f"%{q.strip()}%"
+        where.append(
+            "(name ILIKE %s OR asset_tag ILIKE %s OR device_type ILIKE %s "
+            "OR owner ILIKE %s OR location ILIKE %s OR serial_number ILIKE %s "
+            "OR notes ILIKE %s)"
+        )
+        params.extend([like] * 7)
+    if status:
+        where.append("status = %s")
+        params.append(status)
+    if device_type:
+        where.append("device_type = %s")
+        params.append(device_type)
+    if warranty_soon:
+        where.append(
+            "warranty_until IS NOT NULL AND warranty_until >= CURRENT_DATE "
+            "AND warranty_until <= CURRENT_DATE + INTERVAL '30 days'"
+        )
+    return " AND ".join(where) if where else "TRUE", params
+
+
+@app.get("/devices/summary")
+def device_summary(user: dict = Depends(current_user)):
+    with get_conn() as conn:
+        r = conn.execute(
+            "SELECT count(*), "
+            "count(*) FILTER (WHERE status = 'active'), "
+            "count(*) FILTER (WHERE status = 'in_repair'), "
+            "count(*) FILTER (WHERE status = 'retired'), "
+            "count(*) FILTER (WHERE warranty_until IS NOT NULL "
+            "AND warranty_until >= CURRENT_DATE "
+            "AND warranty_until <= CURRENT_DATE + INTERVAL '30 days') "
+            "FROM devices"
+        ).fetchone()
+    return {
+        "total": r[0],
+        "active": r[1],
+        "in_repair": r[2],
+        "retired": r[3],
+        "warranty_soon": r[4],
+    }
+
+
+@app.get("/devices/types")
+def device_types(user: dict = Depends(current_user)):
     with get_conn() as conn:
         rows = conn.execute(
-            "SELECT id, name, asset_tag, device_type, owner, location, status, "
-            "created_at, updated_at, serial_number, notes, purchase_date, "
-            "warranty_until FROM devices ORDER BY id LIMIT %s OFFSET %s",
-            (limit, offset),
+            "SELECT DISTINCT device_type FROM devices "
+            "WHERE device_type IS NOT NULL AND device_type <> '' "
+            "ORDER BY device_type"
         ).fetchall()
+    return [r[0] for r in rows]
+
+
+@app.get("/devices")
+def list_devices(
+    response: Response,
+    q: str = Query("", max_length=100),
+    status: str = Query("", max_length=30),
+    type: str = Query("", max_length=50),
+    warranty_soon: bool = Query(False),
+    sort: str = Query("id", max_length=30),
+    order: str = Query("asc", pattern="^(asc|desc)$"),
+    page: int = Query(1, ge=1),
+    limit: int = Query(50, ge=1, le=200),
+    user: dict = Depends(current_user),
+):
+    where_sql, params = _device_where(q, status, type, warranty_soon)
+    sort_col = _SORT_COLS.get(sort, "id")
+    sort_dir = "ASC" if order == "asc" else "DESC"
+    offset = (page - 1) * limit
+    with get_conn() as conn:
+        total = conn.execute(
+            f"SELECT count(*) FROM devices WHERE {where_sql}", params
+        ).fetchone()[0]
+        rows = conn.execute(
+            f"SELECT id, name, asset_tag, device_type, owner, location, status, "
+            f"created_at, updated_at, serial_number, notes, purchase_date, "
+            f"warranty_until FROM devices WHERE {where_sql} "
+            f"ORDER BY {sort_col} {sort_dir}, id ASC LIMIT %s OFFSET %s",
+            (*params, limit, offset),
+        ).fetchall()
+    response.headers["X-Total-Count"] = str(total)
+    response.headers["X-Page"] = str(page)
+    response.headers["X-Total-Pages"] = str(max(1, -(-total // limit)))
     return [device_dict(r) for r in rows]
 
 
